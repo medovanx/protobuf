@@ -312,6 +312,14 @@ def bench_assign_bool(state: google_benchmark.State):
     msg.repeated_bool[:] = arr
 
 
+@benchmark
+def bench_unpack_int32(state: google_benchmark.State):
+  arr = make_array(state.range(0)).view(dtype=np.int32)
+  msg = unittest_pb2.TestAllTypes(repeated_int32=arr)
+  while state:
+    _ = np.asarray(msg.repeated_int32)
+
+
 if __name__ == '__main__':
   if any(arg.startswith('--benchmark_filter') for arg in sys.argv):
     google_benchmark.main()
