@@ -93,24 +93,31 @@ def compat_bool_flag(
         **kwargs
     )
 
-def _compat_string_list_rule_impl(ctx):
+def _resolve_string_list_value(ctx):
     starlark_val = ctx.build_setting_value
 
     # 1. Starlark flag takes precedence if explicitly passed (not empty)
     if starlark_val:
-        return [BuildSettingInfo(value = starlark_val)]
+        return starlark_val
 
     # 2. Native flag fallback (if HAS_NATIVE_PROTO_FLAGS and present on ctx.fragments.proto)
     if HAS_NATIVE_PROTO_FLAGS and hasattr(ctx.fragments, "proto") and ctx.attr.fragment_field:
         if hasattr(ctx.fragments.proto, ctx.attr.fragment_field):
             val = getattr(ctx.fragments.proto, ctx.attr.fragment_field)
             if type(val) == "list":
-                return [BuildSettingInfo(value = val)]
+                return val
             else:
-                return [BuildSettingInfo(value = val())]
+                return val()
 
     # 3. Default fallback
-    return [BuildSettingInfo(value = ctx.attr.default_value)]
+    return ctx.attr.default_value
+
+def _compat_string_list_rule_impl(ctx):
+    value = _resolve_string_list_value(ctx)
+    if ctx.attr.deprecation and value != ctx.attr.default_value:
+        # buildifier: disable=print
+        print("WARNING: " + ctx.attr.deprecation)
+    return [BuildSettingInfo(value = value)]
 
 _compat_string_list_rule = rule(
     implementation = _compat_string_list_rule_impl,
@@ -135,7 +142,8 @@ def compat_string_list_flag(
         name: The target name for the Starlark build setting flag.
         fragment_field: The field name in ctx.fragments.proto (e.g. "experimental_protoc_opts"), if any.
         build_setting_default: Fallback default string list value if neither Starlark nor fragment is set.
-        **kwargs: Additional rule arguments (such as `scope`).
+        **kwargs: Additional rule arguments (such as `scope`). If `deprecation` is set, a warning is
+            printed when the flag is set to a non-default value.
     """
     default_vals = build_setting_default if build_setting_default != None else []
 
