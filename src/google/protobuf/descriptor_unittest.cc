@@ -6483,6 +6483,146 @@ TEST_F(ValidationErrorTest, ReservedRangeOverlap) {
       " overlaps with already-defined range 10 to 19.\n");
 }
 
+TEST_F(ValidationErrorTest, EmptyAndInvertedRangesSkipOverlapCheck) {
+  constexpr int32_t kMin = std::numeric_limits<int32_t>::min();
+  BuildFileWithErrors(
+      absl::Substitute(
+          R"pb(
+            name: "foo.proto"
+            message_type {
+              name: "Foo"
+              reserved_range { start: 5 end: 20 }
+              reserved_range { start: 10 end: 10 }
+              reserved_range { start: 15 end: 10 }
+              reserved_range { start: $0 end: $1 }
+              extension_range { start: 25 end: 40 }
+              extension_range { start: 30 end: 30 }
+            }
+            enum_type {
+              name: "Bar"
+              value { name: "BAR" number: 0 }
+              reserved_range { start: 5 end: 20 }
+              reserved_range { start: 12 end: 11 }
+            }
+          )pb",
+          kMin, kMin + 1),
+      "foo.proto: Foo: NUMBER: Extension range end number must be greater than "
+      "start number.\n"
+      "foo.proto: Foo: NUMBER: Reserved range end number must be greater than "
+      "start number.\n"
+      "foo.proto: Foo: NUMBER: Reserved range end number must be greater than "
+      "start number.\n"
+      "foo.proto: Foo: NUMBER: Reserved numbers must be positive integers.\n"
+      "foo.proto: Bar: NUMBER: Reserved range end number must be greater than "
+      "start number.\n");
+}
+
+TEST_F(ValidationErrorTest, CrossRangeOverlapEdgeCases) {
+  constexpr int32_t kMin = std::numeric_limits<int32_t>::min();
+  constexpr int32_t kMax = std::numeric_limits<int32_t>::max();
+  BuildFile(absl::Substitute(
+      R"pb(
+        name: "valid.proto"
+        enum_type {
+          name: "E"
+          value { name: "ZERO" number: 0 }
+          reserved_range { start: $0 end: $0 }
+          reserved_range { start: $1 end: -1 }
+          reserved_range { start: 1 end: $2 }
+          reserved_range { start: $3 end: $3 }
+        }
+      )pb",
+      kMin, kMin + 1, kMax - 1, kMax));
+
+  // Covers lhs.start <, ==, and > rhs.start plus int32 boundaries.
+  BuildFileWithErrors(
+      absl::Substitute(
+          R"pb(
+            name: "invalid.proto"
+            message_type {
+              name: "Foo"
+              reserved_range { start: 10 end: 20 }
+              extension_range { start: 5 end: 11 }
+              extension_range { start: 10 end: 12 }
+              extension_range { start: 15 end: 25 }
+            }
+            enum_type {
+              name: "Bar"
+              value { name: "MIN_VAL" number: $0 }
+              value { name: "MAX_VAL" number: $1 }
+              reserved_range { start: $0 end: $1 }
+              reserved_range { start: $1 end: $1 }
+            }
+          )pb",
+          kMin, kMax),
+      absl::Substitute(
+          "invalid.proto: Foo: NUMBER: Extension range 5 to 10 overlaps with "
+          "reserved range 10 to 19.\n"
+          "invalid.proto: Foo: NUMBER: Extension range 10 to 11 overlaps with "
+          "reserved range 10 to 19.\n"
+          "invalid.proto: Foo: NUMBER: Extension range 15 to 24 overlaps with "
+          "reserved range 10 to 19.\n"
+          "invalid.proto: Foo: NUMBER: Extension range 10 to 11 overlaps with "
+          "already-defined range 5 to 10.\n"
+          "invalid.proto: Bar: NUMBER: Reserved range $1 to $1 overlaps with "
+          "already-defined range $0 to $1.\n"
+          "invalid.proto: MIN_VAL: NUMBER: Enum value \"MIN_VAL\" uses "
+          "reserved number $0.\n"
+          "invalid.proto: MAX_VAL: NUMBER: Enum value \"MAX_VAL\" uses "
+          "reserved number $1.\n"
+          "invalid.proto: MAX_VAL: NUMBER: Enum value \"MAX_VAL\" uses "
+          "reserved number $1.\n",
+          kMin, kMax));
+}
+
+TEST_F(ValidationErrorTest, ManyNonOverlappingAndOverlappingRanges) {
+  constexpr int kCount = 20000;
+  constexpr int kBase = 20000;  // Avoid internal reserved range 19000..19999.
+  FileDescriptorProto valid;
+  valid.set_name("many_ranges.proto");
+  DescriptorProto* ranges_msg = valid.add_message_type();
+  ranges_msg->set_name("RangesMessage");
+  DescriptorProto* fields_msg = valid.add_message_type();
+  fields_msg->set_name("FieldsMessage");
+  EnumDescriptorProto* enum_proto = valid.add_enum_type();
+  enum_proto->set_name("ManyEnum");
+  for (int i = kCount - 1; i >= 0; --i) {
+    auto* r = ranges_msg->add_reserved_range();
+    r->set_start(kBase + i * 2);
+    r->set_end(kBase + i * 2 + 1);
+    auto* e = ranges_msg->add_extension_range();
+    e->set_start(kBase + i * 2 + 1);
+    e->set_end(kBase + i * 2 + 2);
+    auto* f = fields_msg->add_field();
+    f->set_name(absl::StrCat("f", i));
+    f->set_number(kBase + i * 2);
+    f->set_label(FieldDescriptorProto::LABEL_OPTIONAL);
+    f->set_type(FieldDescriptorProto::TYPE_INT32);
+    auto* fr = fields_msg->add_reserved_range();
+    fr->set_start(kBase + i * 2 + 1);
+    fr->set_end(kBase + i * 2 + 2);
+    int enum_num = (i - kCount / 2) * 2;
+    auto* v = enum_proto->add_value();
+    v->set_name(absl::StrCat("V", i));
+    v->set_number(enum_num);
+    auto* er = enum_proto->add_reserved_range();
+    er->set_start(enum_num + 1);
+    er->set_end(enum_num + 1);
+  }
+  EXPECT_NE(pool_.BuildFile(valid), nullptr);
+
+  FileDescriptorProto overlapping;
+  overlapping.set_name("many_overlaps.proto");
+  DescriptorProto* msg = overlapping.add_message_type();
+  msg->set_name("Foo");
+  for (int i = 0; i < kCount; ++i) {
+    auto* r = msg->add_reserved_range();
+    r->set_start(100);
+    r->set_end(200);
+  }
+  BuildFileWithErrorList(overlapping, SizeIs(1000));
+}
+
 TEST_F(ValidationErrorTest, LimitNumberOfErrors) {
   FileDescriptorProto file;
   file.set_name("foo.proto");
